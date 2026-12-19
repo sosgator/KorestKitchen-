@@ -1,0 +1,50 @@
+name: Forest Kitchen releases
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'dist/ForestKitchen.apk'
+      - '.github/workflows/forest-kitchen.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: forest-kitchen-release
+  cancel-in-progress: false
+jobs:
+  verify-and-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Verify signed APK and publish only newer versions
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          [[ "$latest" =~ ^v[1-9][0-9]{0,7}$ ]]
+          gh api "repos/$GH_REPO/git/trees/$GITHUB_SHA?recursive=1" > tree.json
+          jq -e '.truncated == false' tree.json >/dev/null
+          if jq -e 'any(.tree[]; .path == "dist/ForestKitchen.apk")' tree.json >/dev/null; then
+            gh api "repos/$GH_REPO/contents/dist/ForestKitchen.apk?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw+json' > candidate.apk
+            mode=publish
+          else
+            [[ "$latest" == v17 ]] || exit 1
+            gh release download v17 -p ForestKitchen-v17.apk -O candidate.apk
+            mode=verify
+          fi
+          "$tools/apksigner" verify --print-certs candidate.apk > cert.txt
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 0ce614c1805c3b1c6893e6c0405ef21d491bdddbd4ec15813d144384a67179f1' cert.txt
+          "$tools/aapt" dump badging candidate.apk > manifest.txt
+          version=$(sed -nE "s/^package: name='ca[.]forest[.]kitchen' versionCode='([1-9][0-9]{0,7})'.*/\1/p" manifest.txt)
+          [[ "$version" =~ ^[1-9][0-9]{0,7}$ ]]
+          echo "Verified Forest Kitchen v$version"
+          if [[ "$mode" == verify ]]; then [[ "$version" == 17 ]]; exit; fi
+          if [[ "v$version" == "$latest" ]]; then exit 0; fi
+          (( version > ${latest#v} ))
+          file="ForestKitchen-v$version.apk"
+          mv candidate.apk "$file"
+          gh release create "v$version" "$file" --target "$GITHUB_SHA" --title "Forest Kitchen V$version" --notes "Signed Android update for Forest Kitchen." --latest
