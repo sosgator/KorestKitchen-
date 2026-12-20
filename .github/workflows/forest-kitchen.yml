@@ -28,23 +28,21 @@ jobs:
           [[ "$latest" =~ ^v[1-9][0-9]{0,7}$ ]]
           gh api "repos/$GH_REPO/git/trees/$GITHUB_SHA?recursive=1" > tree.json
           jq -e '.truncated == false' tree.json >/dev/null
-          if jq -e 'any(.tree[]; .path == "dist/ForestKitchen.apk")' tree.json >/dev/null; then
-            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw+json" "https://api.github.com/repos/$GH_REPO/contents/dist/ForestKitchen.apk?ref=$GITHUB_SHA" -o candidate.apk
-            mode=publish
-          else
-            [[ "$latest" == v17 ]] || exit 1
-            gh release download v17 -p ForestKitchen-v17.apk -O candidate.apk
-            mode=verify
-          fi
+          jq -e 'any(.tree[]; .path == "dist/ForestKitchen.apk")' tree.json >/dev/null
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw+json" "https://api.github.com/repos/$GH_REPO/contents/dist/ForestKitchen.apk?ref=$GITHUB_SHA" -o candidate.apk
           "$tools/apksigner" verify --print-certs candidate.apk > cert.txt
-          grep -Fx 'V3.0 Signer: certificate SHA-256 digest: 0ce614c1805c3b1c6893e6c0405ef21d491bdddbd4ec15813d144384a67179f1' cert.txt
+          grep -Ex '(V3[.]0 )?Signer(:| #1) certificate SHA-256 digest: 0ab3be5aa17d9407737df23c48a2d18ea1d0cef4e629e80b724e8fdc0e81d1ca' cert.txt
+          test "$(grep -c 'certificate SHA-256 digest:' cert.txt)" = 1
           "$tools/aapt" dump badging candidate.apk > manifest.txt
           version=$(sed -nE "s/^package: name='ca[.]forest[.]kitchen' versionCode='([1-9][0-9]{0,7})'.*/\1/p" manifest.txt)
           [[ "$version" =~ ^[1-9][0-9]{0,7}$ ]]
           echo "Verified Forest Kitchen v$version"
-          if [[ "$mode" == verify ]]; then [[ "$version" == 17 ]]; exit; fi
+          (( version >= 24 ))
           if [[ "v$version" == "$latest" ]]; then exit 0; fi
           (( version > ${latest#v} ))
           file="ForestKitchen-v$version.apk"
           mv candidate.apk "$file"
-          gh release create "v$version" "$file" --target "$GITHUB_SHA" --title "Forest Kitchen V$version" --notes "Signed Android update for Forest Kitchen." --latest
+          notes="Signed Android update for Forest Kitchen."
+          if [[ "$version" == 24 ]]; then notes="One-time signing change. Save your settings before removing v21. Install v24 once, then use Update for later versions."; fi
+          gh release create "v$version" "$file" --target "$GITHUB_SHA" --title "Forest Kitchen V$version" --notes "$notes" --latest
+
