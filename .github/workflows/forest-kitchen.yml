@@ -13,10 +13,11 @@ concurrency:
   cancel-in-progress: false
 jobs:
   verify-and-release:
+    if: github.ref == 'refs/heads/main' && github.repository == 'sosgator/KorestKitchen-'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - name: Verify signed APK and publish only newer versions
+      - name: Fetch and check Forest Kitchen APK
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -30,6 +31,33 @@ jobs:
           jq -e '.truncated == false' tree.json >/dev/null
           jq -e 'any(.tree[]; .path == "dist/ForestKitchen.apk")' tree.json >/dev/null
           curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw+json" "https://api.github.com/repos/$GH_REPO/contents/dist/ForestKitchen.apk?ref=$GITHUB_SHA" -o candidate.apk
+          "$tools/aapt" dump badging candidate.apk > input.txt
+          grep -q "^package: name='ca[.]forest[.]kitchen' " input.txt
+          "$tools/zipalign" -c 4 candidate.apk
+          echo "tools=$tools" >> "$GITHUB_ENV"
+          echo "latest=$latest" >> "$GITHUB_ENV"
+      - name: Sign using the Forest Kitchen release key
+        shell: bash
+        env:
+          STORE: ${{ secrets.FOREST_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.FOREST_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$STORE" && test -n "$PASSWORD" || exit 1
+          key=$(mktemp "$RUNNER_TEMP/forest.XXXXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$STORE" | base64 --decode > "$key"
+          unset STORE
+          "$tools/apksigner" sign --ks "$key" --ks-type PKCS12 --ks-key-alias forest --ks-pass env:PASSWORD --key-pass env:PASSWORD --out signed.apk candidate.apk
+          mv signed.apk candidate.apk
+      - name: Verify original certificate and publish only newer versions
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
           "$tools/apksigner" verify --print-certs candidate.apk > cert.txt
           grep -Ex '(V3[.]0 )?Signer(:| #1) certificate SHA-256 digest: 0ab3be5aa17d9407737df23c48a2d18ea1d0cef4e629e80b724e8fdc0e81d1ca' cert.txt
           test "$(grep -c 'certificate SHA-256 digest:' cert.txt)" = 1
